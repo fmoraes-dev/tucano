@@ -357,6 +357,10 @@ describe.skipIf(!hasDocker)('computer (Docker)', () => {
     await computers.ensure(lia.id)
     expect((await run('write_file', { path: '/projetos/app/x.txt', content: 'x' })).text).toContain('Read-only file system')
     expect(existsSync(join(project, 'x.txt'))).toBe(false)
+    const copied = await computers.putFile(lia, '/projetos/app/x.png', PNG, true) // copy_to_computer, overwrite or not
+    expect(copied.result.isError).toBe(true)
+    expect(JSON.stringify(copied.result.content)).toContain('Read-only file system')
+    expect(existsSync(join(project, 'x.png'))).toBe(false)
 
     db.setFolders(lia.id, [])
     await computers.ensure(lia.id)

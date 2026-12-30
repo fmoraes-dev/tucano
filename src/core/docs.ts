@@ -478,14 +478,7 @@ export class Docs extends DocsFiling {
     const { folders, ids, readable } = this.reach(agent, requester, 'read')
     const d = this.resolveDoc(ref, ids, folders, readable)
     if (!d) throw gone()
-    let note: string | undefined
-    let version: number | undefined
-    // A newer version that is a draft or waits for approval does not count: the official one is read, whenever there is one.
-    if (typeof d.officialVersion === 'number' && d.officialVersion < d.version && d.status !== 'official') {
-      version = d.officialVersion
-      note = L('core.docs.thisIsTheOfficialVersion', { officialVersion: d.officialVersion, version: d.version })
-    } else if (d.status === 'review') note = L('core.docs.thisDocumentIsWaitingFor')
-    else if (d.status === 'draft') note = L('core.docs.thisDocumentIsADraft')
+    let { version, note } = this.agentVersion(d)
     let text: string
     try {
       const bytes = (() => {
@@ -503,6 +496,30 @@ export class Docs extends DocsFiling {
       text = e instanceof Error ? e.message : String(e)
     }
     return { doc: { ...d, path: this.pathIn(folders, d, readable), ...(this.unapproved(d) ? { summary: '' } : {}) }, text, ...(note ? { note } : {}) }
+  }
+
+  // A newer version that is a draft or waits for approval does not count: the official one is read, whenever there is one.
+  private agentVersion(d: Doc): { version?: number; note?: string } {
+    if (typeof d.officialVersion === 'number' && d.officialVersion < d.version && d.status !== 'official')
+      return { version: d.officialVersion, note: L('core.docs.thisIsTheOfficialVersion', { officialVersion: d.officialVersion, version: d.version }) }
+    if (d.status === 'review') return { note: L('core.docs.thisDocumentIsWaitingFor') }
+    if (d.status === 'draft') return { note: L('core.docs.thisDocumentIsADraft') }
+    return {}
+  }
+
+  // A document's file as it is, byte for byte, with the same access and the same version readFor reads.
+  bytesFor(agent: Agent, requester: Requester, ref: string): { doc: AgentDoc; bytes: Buffer; note?: string } {
+    const { folders, ids, readable } = this.reach(agent, requester, 'read')
+    const d = this.resolveDoc(ref, ids, folders, readable)
+    if (!d) throw gone()
+    const doc = { ...d, path: this.pathIn(folders, d, readable), ...(this.unapproved(d) ? { summary: '' } : {}) }
+    const { version, note } = this.agentVersion(d)
+    try {
+      return { doc, bytes: this.bytes(d, version), ...(note ? { note } : {}) }
+    } catch {
+      // The official version's file is gone: the newest, with the note changed to say so.
+      return { doc, bytes: this.bytes(d), note: L('core.docs.thisDocumentIsWaitingFor') }
+    }
   }
 
   // Saves a document in a folder the agent may write (`folderId`: id or path), or, with `replaces`, as the next version of
