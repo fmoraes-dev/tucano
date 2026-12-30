@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Assemble release/<tag>-fmoraes in ./work: the newest official release, every branch listed in
 # `topics` (in order), and one CI commit that drops upstream's workflows and records what went in.
-# Prints build/version/branch/sha as key=value (to $GITHUB_OUTPUT in Actions). Pushes nothing.
-# build=false when the newest v<X.Y.Z>-fmoraes.N tag on the fork already has this exact record.
+# Outputs (key=value, to $GITHUB_OUTPUT in Actions); pushes nothing:
+#   build=true    a new version: gate it, then push branch + tag (version, branch, sha)
+#   publish=true  publish the image of version/sha (after the gate, or for a tag left without one)
+#   both false    the newest v<X.Y.Z>-fmoraes.N tag already has this exact record and its image
 set -euo pipefail
 repo=${GITHUB_REPOSITORY:-fmoraes-dev/tucano}
 up=eduwxyz/tucano
@@ -10,9 +12,22 @@ out=${GITHUB_OUTPUT:-/dev/stdout}
 mapfile -t topics < <(grep -Ev '^\s*(#|$)' "$(dirname "$0")/topics")
 fail() { echo "::error::$*" >&2; exit 1; }
 
+# 200: the image exists, 404: it does not; anything else stops the run rather than guess.
+published() {
+  local token code
+  token=$(curl -fsS "https://ghcr.io/token?scope=repository:$repo:pull" | jq -er .token) || fail "no ghcr token to check $1"
+  code=$(curl -sS -o /dev/null -w '%{http_code}' -I -H "Authorization: Bearer $token" \
+    -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+    "https://ghcr.io/v2/$repo/manifests/$1") || true
+  case $code in 200) return 0 ;; 404) return 1 ;; *) fail "ghcr answered '$code' for $repo:$1" ;; esac
+}
+
 tag=$(gh api "repos/$up/releases/latest" --jq .tag_name)  # excludes drafts and pre-releases
 [[ $tag =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || fail "newest official release is not vX.Y.Z: $tag"
 base=${BASH_REMATCH[1]}
+for t in "${topics[@]}"; do
+  [[ $t =~ ^[A-Za-z0-9._/-]+$ && $t != *..* ]] || fail "not a branch name in topics: $t"
+done
 
 rm -rf work && git init -q work && cd work
 git remote add origin "https://github.com/$repo.git"
@@ -30,12 +45,19 @@ n=$(git ls-remote --tags origin "refs/tags/v$base-fmoraes.*" | sed -nE 's#.*-fmo
 if [[ -n $n ]]; then
   git fetch -q --no-tags --filter=blob:none origin "refs/tags/v$base-fmoraes.$n:refs/last"
   if [[ "$(git show refs/last:.fmoraes-release | sed 1d)" == "$record" ]]; then
-    echo "v$base-fmoraes.$n already has $tag and the same topics: nothing to build" >&2
-    echo "build=false" >>"$out"
+    last="$base-fmoraes.$n"
+    if published "$last"; then
+      echo "$last already has $tag, the same topics and its image: nothing to do" >&2
+      printf '%s\n' "build=false" "publish=false" >>"$out"
+    else  # the tag went on after a green gate, but the image push did not finish
+      echo "$last was gated and tagged but has no image: publishing it" >&2
+      printf '%s\n' "build=false" "publish=true" "version=$last" "sha=$(git rev-parse 'refs/last^{commit}')" >>"$out"
+    fi
     exit 0
   fi
 fi
 version="$base-fmoraes.$((${n:-0} + 1))"
+! published "$version" || fail "$repo:$version exists without its git tag: tag its revision label by hand"
 branch="release/$tag-fmoraes"
 
 git -c advice.detachedHead=false checkout -q -B "$branch" refs/up/tag
@@ -53,5 +75,5 @@ printf 'version %s\n%s\n' "$version" "$record" >.fmoraes-release
 git add .fmoraes-release
 git commit -q -m "Build $version: drop upstream workflows, record the release"
 
-printf '%s\n' "build=true" "version=$version" "branch=$branch" "sha=$(git rev-parse HEAD)" >>"$out"
+printf '%s\n' "build=true" "publish=true" "version=$version" "branch=$branch" "sha=$(git rev-parse HEAD)" >>"$out"
 echo "assembled $branch for $version:" >&2 && git log --oneline "refs/up/tag..HEAD" >&2
