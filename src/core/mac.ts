@@ -19,7 +19,7 @@ import type { Db } from './db'
 import { fallbackPath, isWin, killTree, loginShell, osOf, shellCommand, systemName } from './platform'
 import { takeOtelEnv } from './telemetry'
 import { textResult, type ToolDef } from './gateway'
-import { artifactKind, badName, edited, clipOutput, diedAtStart, editText, emptyOld, fileText, formatExec, isBinary, linuxTools, MAX_EDIT_BYTES, noService, noShots, notOpenYet, portTaken, seenImage, shown, tooBig, tooBigToEdit, type Shooter, type ToolOutcome } from './computer'
+import { artifactKind, badName, edited, clipOutput, diedAtStart, editText, emptyOld, fileExists, fileText, formatExec, isBinary, linuxTools, MAX_EDIT_BYTES, noService, noShots, notOpenYet, portTaken, seenImage, shown, tooBig, tooBigToEdit, type Shooter, type ToolOutcome } from './computer'
 
 const MAX_FILE = 200_000
 const MAX_SHOW_BYTES = 50 * 1024 * 1024
@@ -316,6 +316,19 @@ export class MacComputer {
       return textResult(L('core.mac.wrotePathBytelengthBytes', { path, byteLength: Buffer.byteLength(content) }))
     } catch (e) {
       return textResult(L('core.mac.iCouldntWritePathMessage', { path, message: e instanceof Error ? e.message : String(e) }), true)
+    }
+  }
+
+  // Computers.putFile on this Mac: `wx` creates the file only if it isn't there.
+  putFile(agent: Agent, path: string, data: Buffer, overwrite: boolean): CallToolResult {
+    const file = macPath(path, this.cwd(agent))
+    try {
+      mkdirSync(dirname(file), { recursive: true })
+      writeFileSync(file, data, { flag: overwrite ? 'w' : 'wx' })
+      return textResult(L('core.mac.wrotePathBytelengthBytes', { path: file, byteLength: data.length }))
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'EEXIST') return textResult(fileExists(file), true)
+      return textResult(L('core.mac.iCouldntWritePathMessage', { path: file, message: e instanceof Error ? e.message : String(e) }), true)
     }
   }
 
