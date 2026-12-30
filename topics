@@ -1,0 +1,3 @@
+# Branches carried on top of each official release, in this order (one per line).
+# Each sits on upstream main; see README.md. Editing this file starts a build.
+feat/copy-to-computer

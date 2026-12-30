@@ -1,0 +1,114 @@
+# The patched server image: ghcr.io/fmoraes-dev/tucano:<X.Y.Z>-fmoraes.<N>, amd64.
+# Daily (and on demand, and when `topics` changes) it takes the newest official eduwxyz/tucano
+# release, puts every branch in `topics` on it (assemble.sh), and when that is new it runs the
+# typecheck and the whole test suite; only if they pass does it push release/<tag>-fmoraes,
+# the image, and the tag v<X.Y.Z>-fmoraes.<N> on the branch tip. Nothing new: the run ends green.
+name: Fork image
+
+on:
+  schedule:
+    - cron: '17 4 * * *' # 01:17 in São Paulo, before the 04:30 homelab updater
+  workflow_dispatch:
+  push:
+    branches: [fork-ci]
+    paths: [topics, assemble.sh, .github/workflows/image.yml]
+
+permissions:
+  contents: write # the release branch and its tag
+  packages: write
+  actions: write # keep this schedule from being disabled after 60 quiet days
+
+concurrency:
+  group: fork-image
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GIT_AUTHOR_NAME: Felipe Teixeira Moraes
+  GIT_AUTHOR_EMAIL: tech@felipemoraes.dev
+  GIT_COMMITTER_NAME: Felipe Teixeira Moraes
+  GIT_COMMITTER_EMAIL: tech@felipemoraes.dev
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      build: ${{ steps.assemble.outputs.build }}
+      version: ${{ steps.assemble.outputs.version }}
+      sha: ${{ steps.assemble.outputs.sha }}
+    steps:
+      - name: Keep the schedule enabled
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/image.yml/enable"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: assemble
+        run: ./assemble.sh
+      - if: steps.assemble.outputs.build == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: work/package-lock.json
+      # The same checks upstream's CI runs on Linux for main: install, typecheck, every test.
+      - if: steps.assemble.outputs.build == 'true'
+        working-directory: work
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          VITEST_MAX_WORKERS: '4'
+        run: |
+          npm ci
+          npm run typecheck
+          npx vitest run
+      - if: steps.assemble.outputs.build == 'true'
+        working-directory: work
+        run: |
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/$GITHUB_REPOSITORY.git"
+          git push -f origin "HEAD:refs/heads/${{ steps.assemble.outputs.branch }}"
+
+  image:
+    needs: release
+    if: needs.release.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/tucano
+      VERSION: ${{ needs.release.outputs.version }}
+      SHA: ${{ needs.release.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.sha }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: A version is published once
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:$VERSION" >/dev/null 2>&1; then
+            echo "::error::$IMAGE:$VERSION already exists; its git tag is missing, push v$VERSION -> $SHA by hand"; exit 1
+          fi
+      - id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          DOCKER_BUILD_SUMMARY: false
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.revision=${{ env.SHA }}
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.title=Tucano
+            org.opencontainers.image.description=Tucano server image with the fmoraes-dev patches
+      - name: Tag the release branch tip
+        run: |
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/$GITHUB_REPOSITORY.git"
+          git push origin "$SHA:refs/tags/v$VERSION"
+          echo "$IMAGE:$VERSION ${{ steps.push.outputs.digest }} from $SHA" >>"$GITHUB_STEP_SUMMARY"
