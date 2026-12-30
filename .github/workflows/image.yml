@@ -1,5 +1,5 @@
 # The patched server image: ghcr.io/fmoraes-dev/tucano:<X.Y.Z>-fmoraes.<N>, amd64.
-# Daily (and on demand, and when `topics` changes) it takes the newest official eduwxyz/tucano
+# Every 3 hours (and on demand, and when `topics` changes) it takes the newest official eduwxyz/tucano
 # release, puts every branch in `topics` on it (assemble.sh), and when that is new it runs the
 # typecheck and the whole test suite; only if they pass does it push release/<tag>-fmoraes with
 # the tag v<X.Y.Z>-fmoraes.<N> (one atomic push, the tag never moves), then build the image from
@@ -8,7 +8,7 @@ name: Fork image
 
 on:
   schedule:
-    - cron: '17 4 * * *' # 01:17 in São Paulo, before the 04:30 homelab updater
+    - cron: '17 */3 * * *' # every 3 hours; 06:17 UTC is ahead of the 04:30 São Paulo updater
   workflow_dispatch:
   push:
     branches: [fork-ci]
