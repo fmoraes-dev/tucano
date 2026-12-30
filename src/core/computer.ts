@@ -269,6 +269,7 @@ export const tooBig = (): string => L('core.computer.onlyFilesUpTo50MbCanBeShown
 export const noShots = (): string => L('core.computer.screenshotsArentAvailable')
 export const manyMatches = (count: number): string => L('core.computer.stretchAppearsCountTimes', { count })
 export const edited = (path: string, count: number): string => L('core.computer.editedPathCountReplacements', { path, count })
+export const fileExists = (path: string): string => L('core.computer.pathAlreadyExists', { path })
 
 // What edit_file writes back: the whole file as it is on disk with the stretch swapped, or why not.
 // Never from what read_file returns: that one is cut for the model, and writing it back would lose
@@ -976,16 +977,37 @@ export class Computers {
 
   // ---------- the tools ----------
 
-  // ctx.env: the Cofre's keys this command asked for (src/core/vault.ts), for bash and start_service only.
-  async call(agent: Agent, name: string, args: Record<string, unknown>, ctx: { conversationId: string; messageId: string; signal?: AbortSignal; env?: Record<string, string> }): Promise<ToolOutcome> {
-    if (agent.computerKind === 'mac') return this.mac.call(agent, name, args, ctx)
+  // The computer started, or why it can't be.
+  private async started(agentId: string): Promise<ToolOutcome | undefined> {
     try {
-      await this.ensure(agent.id)
+      await this.ensure(agentId)
     } catch (e) {
-      const info = this.infos.get(agent.id)
+      const info = this.infos.get(agentId)
       const down = info?.state === 'no_docker' ? info.detail : undefined
       return { result: textResult(e instanceof Error ? e.message : String(e), true), ...(down ? { down } : {}) }
     }
+  }
+
+  // A file from outside the computer (an attachment, a Document), written byte for byte. One already there stays,
+  // unless `overwrite`: a lent folder holds the person's own files. A read-only one refuses it on its own.
+  async putFile(agent: Agent, path: string, data: Buffer, overwrite: boolean): Promise<ToolOutcome> {
+    if (agent.computerKind === 'mac') return { result: this.mac.putFile(agent, path, data, overwrite) }
+    const down = await this.started(agent.id)
+    if (down) return down
+    const abs = containerPath(path)
+    const f = q(abs)
+    // set -C: the file is created only if it isn't there, in the same step that opens it.
+    const keep = overwrite ? '' : `if [ -e ${f} ]; then echo ${q(fileExists(abs))} >&2; exit 3; fi; set -C; `
+    const r = await this.exec(agent.id, `mkdir -p "$(dirname ${f})" && ${keep}cat > ${f}`, { timeoutSeconds: 120, stdin: data })
+    if (r.code !== 0) return { result: textResult(r.stderr.trim() || L('core.computer.iCouldntWriteAbs', { abs }), true) }
+    return { result: textResult(L('core.computer.wroteAbsBytelengthBytes', { abs, byteLength: data.length })) }
+  }
+
+  // ctx.env: the Cofre's keys this command asked for (src/core/vault.ts), for bash and start_service only.
+  async call(agent: Agent, name: string, args: Record<string, unknown>, ctx: { conversationId: string; messageId: string; signal?: AbortSignal; env?: Record<string, string> }): Promise<ToolOutcome> {
+    if (agent.computerKind === 'mac') return this.mac.call(agent, name, args, ctx)
+    const down = await this.started(agent.id)
+    if (down) return down
     switch (name) {
       case 'bash': {
         const command = String(args['command'] ?? '').trim()

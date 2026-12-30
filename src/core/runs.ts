@@ -26,6 +26,7 @@ import { BROWSER_LOOKS, BROWSER_TOOL_NAMES, browserStep, browserTools, NAVEGADOR
 import { APP_TOOL_NAMES, APPS, appStep, appTools, type DesktopApps } from './apps'
 import { chatKey, WHATSAPP, WHATSAPP_TOOL_NAMES, type WhatsApp } from './whatsapp'
 import { artifactKind, COMPUTER_TOOL_NAMES, computerTools, folderToLend, stepFor, type Computers } from './computer'
+import { COPY_TO_COMPUTER, copyToComputer } from './copy-to-computer'
 import type { Vault } from './vault'
 import { COFRE, keyNameError, loginOrigin, REQUEST_KEY } from '../shared/vault'
 import { extractAttachment, looksLikeText } from './wiki-extract'
@@ -407,7 +408,7 @@ export interface RunnerDeps {
   gateway?: Gateway // without it, agents get no tools at all
   connectors?: Connectors
   memory?: Memories // without it, agents get no memory and see the last HISTORY_LIMIT messages
-  computers?: Pick<Computers, 'call'> & Partial<Pick<Computers, 'mac' | 'unavailable'>> // without it, no agent has a computer
+  computers?: Pick<Computers, 'call'> & Partial<Pick<Computers, 'mac' | 'unavailable' | 'putFile'>> // without it, no agent has a computer
   vault?: Pick<Vault, 'usable' | 'pick' | 'open' | 'openedFor' | 'mask' | 'maskAll' | 'warm' | 'loginSites'> // the Cofre's keys, for bash and start_service, and its logins (src/core/vault.ts)
   traceText?: (reply: Pick<Message, 'conversationId' | 'at'>) => boolean // Settings › Traces: whether this reply's text goes with its trace
   turnEnded?: (t: TurnReport) => void // each reply that ended, for the usage data (src/core/usage-telemetry.ts): numbers only
@@ -2979,7 +2980,7 @@ export class Runner {
     const services: string[] = []
     const routineIds: string[] = []
     const exposed = new Map<string, Exposed>()
-    const taken = new Set<string>([ASK_USER.name, POST_IN_CHANNEL.name, NEXT_STEPS.name, DELIVER_RESULT.name, DO_IT_MYSELF.name, VIEW_IMAGE.name, READ_ATTACHMENT.name, ACCESS_REQUEST, REQUEST_KEY, REQUEST_ACCOUNT, CONTINUE_IN_DM, CANT_DO.name, REMEMBER.name, SEARCH_THREADS.name, READ_THREAD.name, ...COMPUTER_TOOL_NAMES, ...BROWSER_TOOL_NAMES, ...APP_TOOL_NAMES, ...WHATSAPP_TOOL_NAMES, ...ROUTINE_TOOL_NAMES, ...SKILL_TOOL_NAMES, ...DOCS_TOOL_NAMES, ...DELEGATION_TOOL_NAMES, ...MINI_APP_TOOL_NAMES])
+    const taken = new Set<string>([ASK_USER.name, POST_IN_CHANNEL.name, NEXT_STEPS.name, DELIVER_RESULT.name, DO_IT_MYSELF.name, VIEW_IMAGE.name, READ_ATTACHMENT.name, ACCESS_REQUEST, REQUEST_KEY, REQUEST_ACCOUNT, CONTINUE_IN_DM, CANT_DO.name, REMEMBER.name, SEARCH_THREADS.name, READ_THREAD.name, COPY_TO_COMPUTER.name, ...COMPUTER_TOOL_NAMES, ...BROWSER_TOOL_NAMES, ...APP_TOOL_NAMES, ...WHATSAPP_TOOL_NAMES, ...ROUTINE_TOOL_NAMES, ...SKILL_TOOL_NAMES, ...DOCS_TOOL_NAMES, ...DELEGATION_TOOL_NAMES, ...MINI_APP_TOOL_NAMES])
     // How far this agent goes on its own (src/shared/actions.ts): read again at each call, since it may change mid-turn.
     const kindsOf = (t: Pick<ConnectorTool, 'cls' | 'name'>): ActionKind[] => (t.cls === 'read' ? [] : toolActions(t.name))
     // Whether everyone this reply is for answers for the agent, as whoever gives its approvals does: if not, "no
@@ -3184,7 +3185,7 @@ ${note}`,
       }
     }
     const canReadFiles = !!this.deps.gateway && (filed.length > 0 || keepsSessions)
-    const unused = new Set([...(attached.length ? [] : [VIEW_IMAGE.name]), ...(filed.length ? [] : [READ_ATTACHMENT.name])]) // nothing to use them on yet
+    const unused = new Set([...(attached.length ? [] : [VIEW_IMAGE.name]), ...(filed.length ? [] : [READ_ATTACHMENT.name]), ...(theirFiles.length || docs ? [] : [COPY_TO_COMPUTER.name])]) // nothing to use them on yet
     // The app's own web tools, for an agent with Web on. On an endpoint there's no harness to search the web: the
     // search and the page read. On Antigravity the page read alone: the CLI searches by itself, and hands the model
     // nothing that reads a page (engines/antigravity.ts).
@@ -3224,6 +3225,7 @@ ${note}`,
       ...(team.length ? DELEGATION_TOOLS : []),
       ...(postTargets.length ? [POST_IN_CHANNEL] : []),
       ...(computers ? computerTools(agent).map((t) => withStage(withKeys(t.name === 'bash' ? withBackground(withRules(t)) : t))) : []),
+      ...(computers?.putFile && this.deps.dataDir ? [withStage(COPY_TO_COMPUTER)] : []),
       ...(browser ? browserTools().map(withStage) : []),
       ...(apps ? appTools(agent).map(withStage) : []),
       ...(whatsapp?.has(agent.id) ? whatsapp.tools() : []),
@@ -4050,6 +4052,16 @@ ${note}`,
           msg.run = { ...msg.run!, routineIds: routineIds.length ? [...routineIds] : undefined }
           addSteps({ id: randomUUID(), label: name === SCHEDULE_ROUTINE.name ? L('core.runs.scheduledARoutine') : L('core.runs.deletedARoutine'), detail: r.routine.name, ...(name === SCHEDULE_ROUTINE.name ? { card: true as const, made: true as const } : {}), status: 'done' })
           return textResult(r.reply)
+        }
+
+        if (computers?.putFile && name === COPY_TO_COMPUTER.name) {
+          const current = db.agent(agent.id)
+          if (!current?.computer) return textResult(L('core.runs.yourComputerWasTurnedOff'), true)
+          const put = computers.putFile.bind(computers)
+          const document = docs && !current.archived ? (ref: string) => docs.bytesFor(current, docsRequester, ref) : undefined
+          const r = await copyToComputer(args, { attachments: theirFiles, dataDir: this.deps.dataDir!, ...(document ? { document } : {}) }, (path, data, overwrite) => put(current, path, data, overwrite))
+          addSteps({ id: randomUUID(), label: L('core.copyToComputer.step'), detail: r.detail, tool: name, status: r.result.isError ? 'error' : 'done', ...(r.result.isError ? { error: errorReason(r.result) } : {}) })
+          return r.result
         }
 
         if (computers && COMPUTER_TOOL_NAMES.has(name)) {
